@@ -23,6 +23,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 import httpx
 
@@ -51,6 +52,15 @@ app = FastAPI(title="Sinergix Negocio CRM", version="1.0.0")
 # Incluir routers de integraciones (Enmiendas 1 y 7)
 app.include_router(pagos.router)
 app.include_router(chatwoot.router)
+
+# Montaje de Assets Oficiales (Ola 1 EGM - logo_ea.png / logo_ea.svg)
+assets_path = BASE_DIR / "assets"
+if assets_path.exists():
+    app.mount("/assets", StaticFiles(directory=str(assets_path)), name="assets")
+
+static_path = BASE_DIR / "static"
+if static_path.exists():
+    app.mount("/static", StaticFiles(directory=str(static_path)), name="static")
 
 
 @app.on_event("startup")
@@ -85,6 +95,14 @@ def read_compensation_js():
 @app.get("/health")
 def health() -> dict:
     return {"ok": True, "service": "sinergix-crm", "version": "1.0.0"}
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    fav = BASE_DIR / "assets" / "logos" / "logo_ea.png"
+    if fav.exists():
+        return FileResponse(str(fav), media_type="image/png")
+    return {"ok": True}
 
 
 # ── Autenticación API Sherpa (Equipo en Acción) ────────────────
@@ -506,6 +524,81 @@ def get_sherpa_simulador(
         "total_acumulado_4_anos": proyeccion["acumulado4Anios"],
         "promedio_mensual_global": proyeccion["promedioMensualGlobal48m"],
         "clp_informativo_acumulado": proyeccion["totalClpInformative4Yr"],
+    }
+
+
+@app.get("/api/sherpa/briefing")
+def get_sherpa_briefing(
+    current_sherpa: Sherpa = Depends(get_current_sherpa),
+    db: Session = Depends(get_db)
+):
+    """Briefing Matutino comercial sanitizado (Cero datos clínicos NOM-004)."""
+    leads = db.query(Lead).filter(
+        (Lead.sherpa_id == current_sherpa.id) |
+        (Lead.sherpa_id == current_sherpa.numero_distribuidor) |
+        (Lead.sherpa_id == "101" if current_sherpa.numero_distribuidor == "101" else False)
+    ).all()
+    total_prospectos = len([l for l in leads if not getattr(l, "is_cancelled", False)])
+    pendientes = len([l for l in leads if not getattr(l, "respondio", False) and not getattr(l, "is_cancelled", False)])
+
+    acciones = []
+    for l in leads[:3]:
+        if not getattr(l, "respondio", False):
+            acciones.append({
+                "lead_id": str(l.id),
+                "nombre": l.nombre or "Prospecto",
+                "tipo": "seguimiento",
+                "mensaje": "Seguimiento comercial pendiente de contacto.",
+                "boton_label": "Contactar WhatsApp"
+            })
+
+    sherpa_nom = current_sherpa.nombre or f"Sherpa {current_sherpa.numero_distribuidor or ''}"
+    return {
+        "ok": True,
+        "sherpa_id": current_sherpa.id,
+        "sherpa_nombre": sherpa_nom,
+        "resumen_texto": f"¡Buenos días, {sherpa_nom}! ☀️\nTiene {total_prospectos} prospecto(s) en su cartera ({pendientes} pendiente(s) por contactar).",
+        "total_prospectos": total_prospectos,
+        "pendientes_encuesta": pendientes,
+        "alertas_criticas": 0,
+        "acciones_prioritarias": acciones
+    }
+
+
+@app.get("/api/reports/cartera-salud")
+def get_cartera_salud(
+    current_sherpa: Sherpa = Depends(get_current_sherpa),
+    db: Session = Depends(get_db)
+):
+    """Reporte de adherencia comercial de clientes en Sprint 28 (Sanitizado)."""
+    leads = db.query(Lead).filter(
+        (Lead.sherpa_id == current_sherpa.id) |
+        (Lead.sherpa_id == current_sherpa.numero_distribuidor) |
+        (Lead.sherpa_id == "101" if current_sherpa.numero_distribuidor == "101" else False)
+    ).all()
+
+    activos = [l for l in leads if not getattr(l, "is_cancelled", False)]
+    distribucion = {"verde": 0, "amarillo": 0, "rojo": 0}
+    items = []
+    for l in activos:
+        adh = float(getattr(l, "adherencia_acumulada", 0) or 0)
+        dia = int(getattr(l, "dia_actual_sprint", 1) or 1)
+        sem = "verde" if adh >= 80 else ("amarillo" if adh >= 60 else "rojo")
+        distribucion[sem] += 1
+        items.append({
+            "id": str(l.id),
+            "nombre": l.nombre or "Cliente",
+            "dia_sprint": dia,
+            "adherencia_pct": adh,
+            "semaforo": sem,
+            "etapa_pipeline": getattr(l, "etapa_pipeline", "Activo")
+        })
+
+    return {
+        "ok": True,
+        "total_activos": len(activos),
+        "distribucion": distribucion,
+        "clientes": items
     }
 
 
