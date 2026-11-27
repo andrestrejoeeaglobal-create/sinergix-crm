@@ -343,3 +343,117 @@ def test_list_leads_aislamiento_sherpa(api):
     assert r_leads.status_code == 200
     leads = r_leads.json()
     assert isinstance(leads, list)
+
+
+def test_sherpa_simulador_centavo_a_centavo_paridad(api):
+    """Verifica paridad matemática exacta de centavo entre FastAPI y el motor canónico JS ($5,658,715.00 MXN)."""
+    r_log = api.post("/api/login", json={"username": "Test", "password": "Test"})
+    token = r_log.json()["token"]
+
+    r = api.get("/api/sherpa/simulador?block_clients=50", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["success"] is True
+
+    proy = data["proyeccion"]
+    assert proy["acumulado4Anios"] == 5658715.0
+    assert proy["totalPersonalCycles4Yr"] == 2327
+    assert proy["totalNetworkCycles4Yr"] == 71303
+    assert proy["totalClpInformative4Yr"] == 116350.0
+    assert round(proy["promedioMensualGlobal48m"], 2) == 117889.90
+
+    timeline = proy["timeline"]
+    assert len(timeline) == 4
+
+    # Año 1: Rampa fija de tracción (52 semanas) + Bono Organización $50,000
+    y1 = timeline[0]
+    assert y1["year"] == 1
+    assert y1["personalCycles"] == 377
+    assert y1["networkCycles"] == 1103
+    assert y1["patrocinio"] == 188500.0
+    assert y1["ciclosRed"] == 55150.0
+    assert y1["seguimiento7Gen"] == 9065.0
+    assert y1["bonoOrganizacion"] == 50000.0
+    assert y1["totalAnual"] == 302715.0
+    assert y1["promedioMensual"] == 25226.25
+    assert y1["clpInformativeOnly"] == 18850.0
+
+    # Año 2
+    y2 = timeline[1]
+    assert y2["year"] == 2
+    assert y2["personalCycles"] == 650
+    assert y2["networkCycles"] == 2600
+    assert y2["patrocinio"] == 325000.0
+    assert y2["ciclosRed"] == 130000.0
+    assert y2["seguimiento7Gen"] == 13000.0
+    assert y2["totalAnual"] == 468000.0
+    assert y2["promedioMensual"] == 39000.0
+
+    # Año 3
+    y3 = timeline[2]
+    assert y3["year"] == 3
+    assert y3["personalCycles"] == 650
+    assert y3["networkCycles"] == 13000
+    assert y3["patrocinio"] == 325000.0
+    assert y3["ciclosRed"] == 650000.0
+    assert y3["seguimiento7Gen"] == 117000.0
+    assert y3["totalAnual"] == 1092000.0
+    assert y3["promedioMensual"] == 91000.0
+
+    # Año 4
+    y4 = timeline[3]
+    assert y4["year"] == 4
+    assert y4["personalCycles"] == 650
+    assert y4["networkCycles"] == 54600
+    assert y4["patrocinio"] == 325000.0
+    assert y4["ciclosRed"] == 2730000.0
+    assert y4["seguimiento7Gen"] == 741000.0
+    assert y4["totalAnual"] == 3796000.0
+    assert round(y4["promedioMensual"], 2) == 316333.33
+
+
+def test_sherpa_simulador_frontera_estricta_dominio_cero_salud(api):
+    """Lock 4: Prohibido incluir variables clínicas, biométricas o expediente NOM-004."""
+    r_log = api.post("/api/login", json={"username": "Test", "password": "Test"})
+    token = r_log.json()["token"]
+
+    r = api.get("/api/sherpa/simulador", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    raw_text = r.text.lower()
+
+    # Campos clínicos y regulatorios de salud estrictamente prohibidos en CRM
+    prohibidos = [
+        "hrv", "glucosa", "adherencia", "biometria", "edad_metabolica",
+        "analito", "nom004", "nom-004", "expediente_clinico", "antropometria"
+    ]
+    for campo in prohibidos:
+        assert campo not in raw_text, f"Violación de frontera de dominio: '{campo}' encontrado en payload comercial"
+
+
+def test_sherpa_simulador_acotamiento_slider_y_mdo(api):
+    """Lock 2 y 3: Acotamiento de blockClients [35, 100] y entrega de métricas M.D.O."""
+    r_log = api.post("/api/login", json={"username": "Test", "password": "Test"})
+    token = r_log.json()["token"]
+
+    # Caso por debajo de 35 se acota a 35
+    r_baja = api.get("/api/sherpa/simulador?block_clients=10", headers={"Authorization": f"Bearer {token}"})
+    assert r_baja.status_code == 200
+    assert r_baja.json()["block_clients"] == 35
+
+    # Caso por encima de 100 se acota a 100
+    r_alta = api.get("/api/sherpa/simulador?block_clients=150", headers={"Authorization": f"Bearer {token}"})
+    assert r_alta.status_code == 200
+    assert r_alta.json()["block_clients"] == 100
+
+    # Verificar estructura M.D.O. comercial
+    mdo = r_baja.json()["mdo"]
+    assert "clientes_activos" in mdo
+    assert mdo["meta_clientes"] == 50
+    assert "sherpas_frontales" in mdo
+    assert mdo["meta_sherpas"] == 4
+    assert "contactos_semana" in mdo
+    assert mdo["meta_contactos_semana"] == 10
+    assert 0 <= mdo["pct_clientes"] <= 100
+    assert 0 <= mdo["pct_sherpas"] <= 100
+    assert 0 <= mdo["pct_contactos_semana"] <= 100
+

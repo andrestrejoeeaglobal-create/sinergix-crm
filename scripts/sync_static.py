@@ -22,6 +22,7 @@ STATIC_DIR = BASE_DIR / "static"
 CANONICAL_FILES = [
     "index.html",
     "sw.js",
+    "sinergix_compensation.js",
 ]
 
 

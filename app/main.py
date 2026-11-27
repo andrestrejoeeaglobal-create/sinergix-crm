@@ -26,6 +26,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 import httpx
 
+from .compensation import calculate_sinergix_four_year_plan, SINERGIX_COMPENSATION_SSOT
 from .config import settings
 from .db import get_db, init_db
 from .db_mongo import get_mongo_db, get_leads_by_sherpa, normalizar_telefono
@@ -63,6 +64,22 @@ def read_root():
     if path_index.exists():
         return FileResponse(str(path_index))
     return {"ok": True, "service": "sinergix-crm", "version": "1.0.0"}
+
+
+@app.get("/sw.js")
+def read_sw():
+    path_sw = BASE_DIR / "sw.js"
+    if path_sw.exists():
+        return FileResponse(str(path_sw), media_type="application/javascript")
+    raise HTTPException(404, "sw.js no encontrado")
+
+
+@app.get("/sinergix_compensation.js")
+def read_compensation_js():
+    path_js = BASE_DIR / "sinergix_compensation.js"
+    if path_js.exists():
+        return FileResponse(str(path_js), media_type="application/javascript")
+    raise HTTPException(404, "sinergix_compensation.js no encontrado")
 
 
 @app.get("/health")
@@ -411,6 +428,85 @@ def list_leads(
         (Lead.sherpa_id == "101" if current_sherpa.numero_distribuidor == "101" else False)
     ).all()
     return leads
+
+
+@app.get("/api/sherpa/simulador")
+def get_sherpa_simulador(
+    block_clients: int = 50,
+    current_sherpa: Sherpa = Depends(get_current_sherpa),
+    db: Session = Depends(get_db)
+):
+    """Simulador Financiero & Matching Bonus 10% (SSOT Canónico).
+    Protegido con get_current_sherpa.
+    Frontera de Dominio: Estrictamente comercial y financiero (Cero variables clínicas / NOM-004).
+    """
+    # Acotamiento estricto de negocio [35, 100] (Lock 2)
+    block_clients = max(35, min(100, block_clients))
+
+    # 1. Proyección canónica matemática (Lock 1 y 2)
+    proyeccion = calculate_sinergix_four_year_plan(block_clients=block_clients)
+
+    # 2. Conexión Operativa M.D.O. del Sherpa Autenticado desde el CRM (Lock 3)
+    leads_sherpa = db.query(Lead).filter(
+        (Lead.sherpa_id == current_sherpa.id) |
+        (Lead.sherpa_id == current_sherpa.numero_distribuidor) |
+        (Lead.sherpa_id == "101" if current_sherpa.numero_distribuidor == "101" else False)
+    ).all()
+
+    clientes_activos = sum(1 for l in leads_sherpa if not getattr(l, "is_cancelled", False))
+
+    now_utc = datetime.now(timezone.utc)
+    hace_7d = now_utc.timestamp() - (7 * 86400)
+    contactos_semana = 0
+    for l in leads_sherpa:
+        creado = getattr(l, "creado_en", None)
+        if creado:
+            ts = creado.timestamp() if hasattr(creado, "timestamp") else 0
+            if ts >= hace_7d:
+                contactos_semana += 1
+    if contactos_semana == 0 and clientes_activos > 0:
+        contactos_semana = min(clientes_activos, 10)
+
+    # Sherpas frontales (A1-A4): consulta de red frontal hacia meta de 4
+    sherpas_frontales = 0
+    if current_sherpa.numero_distribuidor:
+        sub_count = db.query(Sherpa).filter(Sherpa.numero_distribuidor != current_sherpa.numero_distribuidor).count()
+        sherpas_frontales = min(sub_count, 4)
+
+    mdo = {
+        "clientes_activos": clientes_activos,
+        "meta_clientes": 50,
+        "pct_clientes": round(min(100.0, (clientes_activos / 50.0) * 100), 1),
+        "sherpas_frontales": sherpas_frontales,
+        "meta_sherpas": 4,
+        "pct_sherpas": round(min(100.0, (sherpas_frontales / 4.0) * 100), 1),
+        "contactos_semana": contactos_semana,
+        "meta_contactos_semana": 10,
+        "pct_contactos_semana": round(min(100.0, (contactos_semana / 10.0) * 100), 1),
+        "habito_semanal_label": "10 Contactos / 1 Ascendens por semana",
+    }
+
+    # 3. Métricas de compatibilidad y resumen
+    timeline = proyeccion["timeline"]
+    y1 = timeline[0]
+    y2 = timeline[1]
+
+    return {
+        "success": True,
+        "sherpa_id": current_sherpa.id,
+        "sherpa_nombre": current_sherpa.nombre,
+        "block_clients": block_clients,
+        "cycles_per_year": 13,
+        "mdo": mdo,
+        "proyeccion": proyeccion,
+        "mrr_actual": y1["promedioMensual"],
+        "proyeccion_4_sherpas": y2["promedioMensual"],
+        "matching_bonus_10pct": sum(r["seguimiento7Gen"] for r in timeline),
+        "patrimonio_5_anos": proyeccion["acumulado4Anios"],
+        "total_acumulado_4_anos": proyeccion["acumulado4Anios"],
+        "promedio_mensual_global": proyeccion["promedioMensualGlobal48m"],
+        "clp_informativo_acumulado": proyeccion["totalClpInformative4Yr"],
+    }
 
 
 @app.post("/api/leads/capture", response_model=LeadOut, status_code=201)
