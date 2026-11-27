@@ -3442,34 +3442,59 @@ const APERTURA_DEFAULT = "Hola, ¿cómo estás? Te escribo para contarte algo qu
       }
 
       try {
-        const url = `https://equipoenaccion.net/ea_crm_app.asp?action=USERSINGIN&User=${encodeURIComponent(user)}&Password=${encodeURIComponent(pass)}`;
-        
-        let res = null;
-        let data = null;
         let resultado = null;
 
+        // 1. Intento canónico a través del backend local /api/login (resiliente, sin CORS y con soporte test)
         try {
-          res = await fetch(url);
-          if (res && res.ok) {
-            const rawText = await res.text();
-            try {
-              data = JSON.parse(rawText);
-            } catch (e) {
-              if (rawText.includes("CONTRASENA INVALIDA") || rawText.includes("NO EXISTE EL USUARIO") || rawText.includes("ERROR")) {
-                resultado = { respuesta: "CONTRASENA INVALIDA" };
-              }
+          const apiRes = await fetch('/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ user: user, password: pass })
+          });
+          if (apiRes.ok) {
+            const apiJson = await apiRes.json();
+            if (apiJson && apiJson.user) {
+              const u = apiJson.user;
+              resultado = {
+                custid: u.custid || u.legacy_id,
+                customerName: u.name || u.sherpa_nombre,
+                firstname: (u.name || '').split(',')[0].trim().split(' ')[0],
+                mail: u.email,
+                phone: u.phone,
+                nickname: u.nickname,
+                token: apiJson.token
+              };
             }
           }
-        } catch (netErr) {
-          console.warn("Direct fetch to equipoenaccion.net failed or CORS blocked. Fallback parser:", netErr);
+        } catch (e) {
+          console.warn('/api/login call error:', e);
         }
 
-        if (data && data.dataSet && data.dataSet[0]) {
-          const item = data.dataSet[0];
-          if (item.custid || item.customerName) {
-            resultado = item;
-          } else if (item.respuesta === 'CONTRASENA INVALIDA' || item.respuesta === 'NO EXISTE EL USUARIO') {
-            resultado = item;
+        // 2. Si no se resolvió por /api/login, intentar endpoint legado directo
+        if (!resultado) {
+          const url = `https://equipoenaccion.net/ea_crm_app.asp?action=USERSINGIN&User=${encodeURIComponent(user)}&Password=${encodeURIComponent(pass)}`;
+          try {
+            const res = await fetch(url);
+            if (res && res.ok) {
+              const rawText = await res.text();
+              try {
+                const data = JSON.parse(rawText);
+                if (data && data.dataSet && data.dataSet[0]) {
+                  const item = data.dataSet[0];
+                  if (item.custid || item.customerName) {
+                    resultado = item;
+                  } else if (item.respuesta === 'CONTRASENA INVALIDA' || item.respuesta === 'NO EXISTE EL USUARIO') {
+                    resultado = item;
+                  }
+                }
+              } catch (parseErr) {
+                if (rawText.includes("CONTRASENA INVALIDA") || rawText.includes("NO EXISTE EL USUARIO") || rawText.includes("ERROR")) {
+                  resultado = { respuesta: "CONTRASENA INVALIDA" };
+                }
+              }
+            }
+          } catch (netErr) {
+            console.warn("Direct fetch to equipoenaccion.net failed or CORS blocked. Fallback parser:", netErr);
           }
         }
 
