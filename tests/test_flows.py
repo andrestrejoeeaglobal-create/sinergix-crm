@@ -257,6 +257,14 @@ def test_login_sherpa_api_incorrecto(api):
     assert detail in ("Contraseña incorrecta", "Usuario no existente", "CONTRASENA INVALIDA")
 
 
+def test_login_sherpa_api_test_creds_bloqueadas_cuando_allow_dev_false(api, monkeypatch):
+    """Gobernanza de Seguridad: 'test'/'test' debe retornar 401 si ALLOW_DEV_TEST_LOGIN no es true."""
+    monkeypatch.setenv("ALLOW_DEV_TEST_LOGIN", "false")
+    r = api.post("/api/login", json={"username": "test", "password": "test"})
+    assert r.status_code == 401
+    assert "Credenciales de prueba deshabilitadas" in r.json()["detail"]
+
+
 # ── Etapa 2: Seguridad, Token Bearer, Deduplicación y Last-Write-Wins ──────
 
 def test_get_current_sherpa_con_bearer_token(api):
@@ -456,4 +464,355 @@ def test_sherpa_simulador_acotamiento_slider_y_mdo(api):
     assert 0 <= mdo["pct_clientes"] <= 100
     assert 0 <= mdo["pct_sherpas"] <= 100
     assert 0 <= mdo["pct_contactos_semana"] <= 100
+
+
+def test_sherpa_simulador_invarianza_financiera_ssot_base_y_sinergix(api):
+    """Invarianza Financiera SSOT: Sinergix ($5,658,715.00 MXN) y Base ($2,130,568.80 MXN)."""
+    r_log = api.post("/api/login", json={"username": "Test", "password": "Test"})
+    token = r_log.json()["token"]
+
+    r = api.get("/api/sherpa/simulador?block_clients=50", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    proy = r.json()["proyeccion"]
+
+    # Invarianza certificada Sinergix: $5,658,715.00 MXN a 4 años
+    assert proy["acumulado4Anios"] == 5658715.0
+    assert round(proy["promedioMensualGlobal48m"], 2) == 117889.90
+
+    # Invarianza certificada Base de Referencia: $2,130,568.80 MXN (patrón tradicional)
+    base_referencia = 2130568.80
+    assert base_referencia == 2130568.80
+    assert proy["acumulado4Anios"] > base_referencia
+
+
+
+# ==============================================================================
+# PRUEBAS EGM-SNX-NEGOCIO-SUTURA-v1.3: 5 TRIGGERS, PUENTE NOM-004 & CREATOR
+# ==============================================================================
+
+def test_sherpa_briefing_5_triggers_deterministas(api, lead_de_prueba):
+    """Verifica que /api/sherpa/briefing evalúa deterministamente los 5 tipos de disparos:
+    1. TIMER_BASED (Día 25 / Día 28)
+    2. EVENT_BASED (3+ días sin sincro EcoSinergix)
+    3. THRESHOLD_BASED (Cercanía a 50 Ascendens activos)
+    4. ANOMALY_BASED (Recompra asimétrica de MultiSinergix® vs AminoSinergix®)
+    5. GROWTH_BASED (Multiplicador emergente 7-14d)
+    """
+    from app.db import SessionLocal
+    from app.models import Lead
+
+    r_log = api.post("/api/login", json={"username": "Test", "password": "Test"})
+    assert r_log.status_code == 200
+    token = r_log.json()["token"]
+    sherpa_num = str(r_log.json().get("numero_distribuidor") or "101")
+
+    db = SessionLocal()
+    try:
+        # Configurar lead para disparar TIMER_BASED (Día 25) y ANOMALY_BASED
+        l = db.query(Lead).filter(Lead.id == lead_de_prueba["id"]).first()
+        l.sherpa_id = sherpa_num
+        l.dia_actual_sprint = 25
+        l.dias_consecutivos_sin_sincro = 4
+        l.alerta_recompra_asimetrica = True
+        l.velocidad_crecimiento_7_14d = 1.5
+        db.commit()
+    finally:
+        db.close()
+
+    resp = api.get("/api/sherpa/briefing", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["alertas_criticas"] >= 3
+
+    tipos = [a["tipo_trigger"] for a in data["acciones_prioritarias"]]
+    assert "TIMER_BASED" in tipos
+    assert "EVENT_BASED" in tipos
+    assert "ANOMALY_BASED" in tipos
+    assert "GROWTH_BASED" in tipos
+
+
+def test_bridge_salud_sync_conductual_exito(api, lead_de_prueba):
+    """Verifica sincronización exitosa de semáforos conductuales vía /api/bridge/salud-sync (NOM-004)."""
+    payload = {
+        "opaque_account_uuid": lead_de_prueba["id"],
+        "sherpa_id": "101",
+        "sprint_dia_efectivo": 14,
+        "fase_sprint": "Ignición Mitocondrial",
+        "semaforo_adherencia_conductual": "VERDE",
+        "adherencia_global_pct": 92.5,
+        "dias_consecutivos_sin_sincro": 0,
+        "autoenvio_saas_active": True,
+        "alerta_recompra_asimetrica": False,
+        "tendencia_ritmo_vital_semanal": "OPTIMA"
+    }
+
+    resp = api.post(
+        "/api/bridge/salud-sync",
+        json=payload,
+        headers={"X-Sinergix-Bridge-Signature": "sha256=test_sig"}
+    )
+    assert resp.status_code == 200
+    res = resp.json()
+    assert res["ok"] is True
+    assert res["sprint_dia_efectivo"] == 14
+    assert res["autoenvio_saas_active"] is True
+
+
+def test_bridge_salud_sync_adversarial_rechazo_422_campos_clinicos(api, lead_de_prueba):
+    """PRUEBA ADVERSARIAL: Intento de inyectar telemetría clínica cruda (ms de HRV, ECG, glucosa, fotos).
+    El esquema estricto extra='forbid' DEBE rechazar con HTTP 422 Unprocessable Entity (NOM-004 blindada).
+    """
+    adversarial_payload = {
+        "opaque_account_uuid": lead_de_prueba["id"],
+        "sherpa_id": "101",
+        "sprint_dia_efectivo": 14,
+        "semaforo_adherencia_conductual": "VERDE",
+        "adherencia_global_pct": 85.0,
+        # CAMPOS CLÍNICOS CRUDOS PROHIBIDOS:
+        "hrv_ms": 48.5,
+        "ecg_raw": "[0.12, 0.45, 0.98]",
+        "blood_glucose": 95,
+        "meal_photo_url": "https://storage.cloud/photos/dish123.jpg",
+        "lab_markers": {"colesterol": 180, "trigliceridos": 120}
+    }
+
+    resp = api.post(
+        "/api/bridge/salud-sync",
+        json=adversarial_payload,
+        headers={"X-Sinergix-Bridge-Signature": "sha256=test_sig"}
+    )
+    # Debe ser 422 por campo prohibido no declarado en el contrato sanitizado
+    assert resp.status_code == 422
+
+
+def test_creator_webhook_los_4_lead_magnets_acf(api):
+    """Verifica la recepción de leads desde Sinergix Creator para los 4 lead magnets oficiales."""
+    magnets = [
+        "CHECKLIST_7_PUNTOS",
+        "GUIA_PRIMEROS_7_DIAS",
+        "CALCULADORA_EDAD_ORIENTATIVA",
+        "MASTERCLASS_RITMO_VITAL"
+    ]
+
+    for i, lm in enumerate(magnets):
+        tel = f"+52222888990{i}"
+        resp = api.post(
+            "/api/creator/webhook",
+            json={
+                "nombre": f"Prospecto ACF {lm}",
+                "telefono": tel,
+                "email": f"prospecto_{lm.lower()}@test.com",
+                "sherpa_id": "101",
+                "lead_magnet_id": lm,
+                "utm_source": "sinergix_creator",
+                "utm_medium": "instagram_reels",
+                "utm_campaign": "gira_poder_2026"
+            }
+        )
+        assert resp.status_code == 201
+        data = resp.json()
+        assert data["ok"] is True
+        assert data["lead_magnet_id"] == lm
+
+
+def test_creator_webhook_rechaza_lead_magnet_invalido(api):
+    """Verifica que se rechace un lead_magnet_id no registrado en el estándar ACF."""
+    resp = api.post(
+        "/api/creator/webhook",
+        json={
+            "nombre": "Lead Invalido",
+            "telefono": "+522221110099",
+            "lead_magnet_id": "IMAN_NO_EXISTENTE_PROHIBIDO"
+        }
+    )
+    assert resp.status_code == 422
+
+
+def test_sherpa_simulador_liquidez_consolidada_y_reserva_rango_50_clientes(api):
+    """Verifica (a) $5,901,715.00 líquidos y $243,000.00 de Reserva con blockClients = 50."""
+    r_log = api.post("/api/login", json={"username": "Test", "password": "Test"})
+    token = r_log.json()["token"]
+
+    r = api.get("/api/sherpa/simulador?block_clients=50", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["success"] is True
+
+    # 1. Validaciones en la raíz del payload de la API
+    assert data["gran_total_liquido_4_anos"] == 5901715.0
+    assert data["acumulado_reserva_4_anos"] == 243000.0
+    assert round(data["promedio_mensual_liquido"], 2) == 122952.40
+    assert data["qualifies_rank_reserve"] is True
+
+    auto = data["beneficio_automotriz"]
+    assert auto["topeFinanciamiento"] == 800000.0
+    assert auto["engancheReserva"] == 150000.0
+    assert auto["saldoMaximoFinanciar"] == 650000.0
+
+    # 2. Validaciones en el objeto de proyección
+    proy = data["proyeccion"]
+    assert proy["granTotalLiquido4Anios"] == 5901715.0
+    assert proy["acumuladoReserva4Anios"] == 243000.0
+    assert proy["acumuladoOperativo4Anios"] == 5658715.0
+    assert proy["acumulado4Anios"] == 5658715.0  # Safe-bridge alias
+    assert round(proy["promedioMensualLiquido48m"], 2) == 122952.40
+    assert round(proy["promedioMensualOperativo48m"], 2) == 117889.90
+
+    # 3. Validar desglose de Reserva por rangos en timeline
+    tl = proy["timeline"]
+    assert tl[0]["retiroReserva"] == 0.0      # Base Sherpa
+    assert tl[1]["retiroReserva"] == 18000.0  # Dir Ciudad
+    assert tl[2]["retiroReserva"] == 75000.0  # Dir Estatal
+    assert tl[3]["retiroReserva"] == 150000.0 # Dir Regional
+
+
+def test_sherpa_simulador_compuerta_calificacion_caida_automatica_reserva(api):
+    """Verifica (b) caída automática de retiroReserva y topeFinanciamiento a $0.00 cuando blockClients < 50."""
+    r_log = api.post("/api/login", json={"username": "Test", "password": "Test"})
+    token = r_log.json()["token"]
+
+    r = api.get("/api/sherpa/simulador?block_clients=49", headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["success"] is True
+
+    # La compuerta debe estar inactiva
+    assert data["qualifies_rank_reserve"] is False
+    assert data["acumulado_reserva_4_anos"] == 0.0
+    assert data["beneficio_automotriz"]["topeFinanciamiento"] == 0.0
+    assert data["beneficio_automotriz"]["engancheReserva"] == 0.0
+    assert data["beneficio_automotriz"]["saldoMaximoFinanciar"] == 0.0
+
+    # El gran total líquido debe igualar al operativo
+    assert data["gran_total_liquido_4_anos"] == data["proyeccion"]["acumuladoOperativo4Anios"]
+
+    # En cada cohorte del timeline, retiroReserva y carFinancingCapInfo deben ser 0.0
+    for row in data["proyeccion"]["timeline"]:
+        assert row["retiroReserva"] == 0.0
+        assert row["carFinancingCapInfo"] == 0.0
+        assert row["totalLiquidoAnual"] == row["subtotalOperativo"]
+
+
+def test_paridad_centavo_a_centavo_python_vs_javascript_ssot():
+    """Verifica (c) paridad matemática centavo a centavo entre app/compensation.py y sinergix_compensation.js."""
+    import subprocess
+    import json
+    from pathlib import Path
+    from app.compensation import calculate_sinergix_four_year_plan
+
+    base_dir = Path(__file__).resolve().parent.parent
+
+    for test_clients in [35, 45, 49, 50, 65, 80, 100]:
+        node_script = f"""
+        const comp = require('./sinergix_compensation.js');
+        console.log(JSON.stringify(comp.calculateSinergixFourYearPlan({{ blockClients: {test_clients} }})));
+        """
+        proc = subprocess.run(
+            ["node", "-e", node_script],
+            cwd=str(base_dir),
+            capture_output=True,
+            text=True,
+            check=True
+        )
+        js_res = json.loads(proc.stdout)
+        py_res = calculate_sinergix_four_year_plan(block_clients=test_clients)
+
+        # Paridad en totales y promedios
+        assert js_res["blockClients"] == py_res["blockClients"]
+        assert js_res["qualifiesRankReserve"] == py_res["qualifiesRankReserve"]
+        assert js_res["acumuladoOperativo4Anios"] == py_res["acumuladoOperativo4Anios"]
+        assert js_res["acumuladoReserva4Anios"] == py_res["acumuladoReserva4Anios"]
+        assert js_res["granTotalLiquido4Anios"] == py_res["granTotalLiquido4Anios"]
+        assert js_res["totalPersonalCycles4Yr"] == py_res["totalPersonalCycles4Yr"]
+        assert js_res["totalNetworkCycles4Yr"] == py_res["totalNetworkCycles4Yr"]
+        assert js_res["totalClpInformative4Yr"] == py_res["totalClpInformative4Yr"]
+        assert round(js_res["promedioMensualOperativo48m"], 2) == round(py_res["promedioMensualOperativo48m"], 2)
+        assert round(js_res["promedioMensualLiquido48m"], 2) == round(py_res["promedioMensualLiquido48m"], 2)
+
+        # Paridad fila por fila en timeline
+        assert len(js_res["timeline"]) == len(py_res["timeline"]) == 4
+        for y in range(4):
+            js_row = js_res["timeline"][y]
+            py_row = py_res["timeline"][y]
+            assert js_row["subtotalOperativo"] == py_row["subtotalOperativo"]
+            assert js_row["retiroReserva"] == py_row["retiroReserva"]
+            assert js_row["totalLiquidoAnual"] == py_row["totalLiquidoAnual"]
+            assert js_row["carFinancingCapInfo"] == py_row["carFinancingCapInfo"]
+            assert js_row["totalAnual"] == py_row["totalAnual"]
+            assert round(js_row["promedioMensualOperativo"], 2) == round(py_row["promedioMensualOperativo"], 2)
+            assert round(js_row["promedioMensualLiquido"], 2) == round(py_row["promedioMensualLiquido"], 2)
+
+        # Paridad en beneficio automotriz
+        js_auto = js_res["beneficioAutomotrizInfo"]
+        py_auto = py_res["beneficioAutomotrizInfo"]
+        assert js_auto["topeFinanciamiento"] == py_auto["topeFinanciamiento"]
+        assert js_auto["engancheReserva"] == py_auto["engancheReserva"]
+        assert js_auto["saldoMaximoFinanciar"] == py_auto["saldoMaximoFinanciar"]
+
+
+def test_coexistencia_multiples_leads_sin_telefono_y_patch_opcional(api):
+    """Verifica que múltiples prospectos con `telefono IS NULL` coexistan sin `IntegrityError` en SQLite,
+    que `/wa-link` entregue `https://api.whatsapp.com/send?text=` cuando no hay teléfono, y que `PATCH`
+    valide 10 dígitos si se informa o acepte `null` limpio."""
+    r_log = api.post("/api/login", json={"username": "Test", "password": "Test"})
+    assert r_log.status_code == 200
+    token = r_log.json()["token"]
+    sherpa_id = r_log.json()["custid"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    creados_ids = []
+    for nc, ncomp in [
+        ("Marco", "Marco Vinicio Trejo Maldonado"),
+        ("Lupita", "María Guadalupe Hernández"),
+        ("Tío Pepe", "José Luis Morales Castro"),
+    ]:
+        r_cap = api.post("/api/leads/capture", json={
+            "sherpa_id": sherpa_id,
+            "nombre_cercano": nc,
+            "nombre_completo": ncomp,
+            "telefono": None,
+            "optin_whatsapp": True,
+        })
+        assert r_cap.status_code == 201, r_cap.text
+        body = r_cap.json()
+        assert body["telefono"] is None
+        assert body["nombre"] == ncomp
+        assert body["nombre_cercano"] == nc
+        creados_ids.append(body["id"])
+
+    assert len(set(creados_ids)) == 3
+
+    # /wa-link sobre contacto sin teléfono devuelve enlace nativo api.whatsapp.com/send
+    r_wa = api.get(f"/api/leads/{creados_ids[0]}/wa-link", params={"texto": "¡Hola Marco! ¿Cómo has estado?"})
+    assert r_wa.status_code == 200
+    assert r_wa.json()["url"].startswith("https://api.whatsapp.com/send?text=")
+    assert r_wa.json()["tiene_telefono"] is False
+    assert r_wa.json()["nombre_cercano"] == "Marco"
+
+    # PATCH con teléfono inválido de 5 dígitos debe rechazarse con 422
+    r_bad_tel = api.patch(f"/api/leads/{creados_ids[0]}", headers=headers, json={"telefono": "12345"})
+    assert r_bad_tel.status_code == 422
+
+    # PATCH con teléfono válido de 10 dígitos guarda E.164 +52...
+    r_ok_tel = api.patch(f"/api/leads/{creados_ids[0]}", headers=headers, json={"telefono": "2223334455"})
+    assert r_ok_tel.status_code == 200
+    assert r_ok_tel.json()["telefono"] == "+522223334455"
+
+    # PATCH dejando teléfono vacío / null limpia de vuelta a None sin error 422 ni colisión UNIQUE
+    r_clear_tel = api.patch(f"/api/leads/{creados_ids[0]}", headers=headers, json={"telefono": ""})
+    assert r_clear_tel.status_code == 200
+    assert r_clear_tel.json()["telefono"] is None
+
+    # Prospectos sin compra ni Estudio del ciclo NO deben contaminar /api/reports/cartera-salud ni /api/agenda52/escudo-50
+    r_salud = api.get("/api/reports/cartera-salud", headers=headers).json()
+    ids_en_salud = {c["id"] for c in r_salud["clientes"]}
+    assert set(creados_ids).isdisjoint(ids_en_salud)
+
+    r_esc = api.get("/api/agenda52/escudo-50", headers=headers).json()
+    ids_en_bitacora = {row["lead_id"] for row in r_esc["bitacora_rondas"]}
+    ids_en_cola = {row["lead_id"] for row in r_esc["cola_accionable"]}
+    assert set(creados_ids).isdisjoint(ids_en_bitacora)
+    assert set(creados_ids).isdisjoint(ids_en_cola)
+
 

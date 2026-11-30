@@ -1,7 +1,7 @@
-"""Salesbot — orquesta plantillas + SafetyEngine + Chatwoot.
+"""Salesbot — orquesta plantillas ejecutivas en registro 'Usted Global' + SafetyEngine + Chatwoot.
 
-Toda plantilla pasa por SafetyEngine ANTES de salir (regla dura de compliance).
-En modo mock, ChatwootClient registra los mensajes en memoria para los tests.
+Cero analitos clínicos crudos (NOM-004) y cero tuteo.
+100 % Era Sinergix: Protocolo Dual MultiSinergix® + AminoSinergix® + EcoSinergix.
 """
 from sqlalchemy.orm import Session
 
@@ -12,46 +12,47 @@ from .safety import validate
 
 TEMPLATES = {
     "SPR_01": (
-        "¡{nombre}, bienvenido al Sprint PH21! Hoy comienzan 28 días. Tu protocolo: "
-        "MultiSinergix en ayunas y AminoSinergix antes de dormir. Usa tu Sinergix Eco "
-        "24/7 y registra tus comidas con foto. ¿Todo listo?"
+        "¡Estimado(a) {nombre}, le damos la bienvenida al Sprint 28! Hoy inician sus 28 días. "
+        "Su Protocolo Dual: MultiSinergix® por la mañana y AminoSinergix® antes de dormir. "
+        "Porte su banda EcoSinergix continuamente para registrar su Ritmo Vital. ¿Tiene todo listo para iniciar?"
     ),
     "SPR_02": (
-        "{nombre}, completaste la Semana 1 — tu cuerpo ya pasó el Reset Metabólico. "
-        "Tus números: HRV {hrv_actual} ms, adherencia {adherencia}%. Agendemos tu "
-        "consulta de la Semana 2, ¿te sirve {fecha_sugerida}?"
+        "{nombre}, ha completado la Semana 1 (fase de Reset Metabólico) con {adherencia}% de "
+        "adherencia conductual en su protocolo Sinergix. Agendemos su seguimiento ejecutivo de "
+        "la Semana 2, ¿le resulta conveniente {fecha_sugerida}?"
     ),
     "SPR_03": (
-        "{nombre}, mitad del Sprint. Comparativa real Día 1 → Día 14: HRV {hrv_delta} ms, "
-        "FC en reposo {fc_delta} lpm, sueño profundo {sueno_delta} h. Nada de opiniones: "
-        "biometría. Recuerda tu AminoSinergix nocturno."
+        "{nombre}, ha llegado a la mitad del Sprint 28 (Día 14 · Ignición Mitocondrial). "
+        "Su constancia en Ritmo Vital refleja progreso sostenido. Recuerde mantener su sinergia "
+        "diurna con MultiSinergix® y su toma nocturna de AminoSinergix®."
     ),
     "SPR_04": (
-        "{nombre}, última semana: fase de Ingeniería Tisular. Mientras duermes, el "
-        "AminoSinergix apoya la reparación de tus tejidos. ¿Has notado cambios en tu "
-        "energía o digestión esta semana?"
+        "{nombre}, inicia su última semana en fase de Ingeniería Tisular (Día 21). Durante su "
+        "descanso nocturno, AminoSinergix® apoya la recuperación de sus tejidos en sinergia con "
+        "MultiSinergix®. ¿Cómo ha percibido su energía y bienestar esta semana?"
     ),
     "SPR_05": (
-        "{nombre}, últimos 3 días del Sprint. Tu Re-Auditoría presencial es el {fecha_dia28}: "
-        "composición corporal, fuerza y comparativa completa. ¿Confirmamos? Después "
-        "renovamos tu ciclo para seguir sumando."
+        "{nombre}, restan 3 días para concluir su Sprint 28 (Día 25 · Pre-Renovación). Su cita "
+        "comparativa del Estudio de Edad Metabólica en el Centro de Experiencia Sinergix es el "
+        "{fecha_dia28}. ¿Confirmamos su asistencia y la continuidad de su Autoenvío?"
     ),
     "DIA_28": (
-        "¡Felicidades {nombre}, completaste los 28 días! Tus resultados de la Re-Auditoría "
-        "ya están en tu app. ¿Renovamos tu siguiente ciclo? {link_renovacion}"
+        "¡Felicidades {nombre}, completó los 28 días de su Sprint 28! Sus indicadores comparativos "
+        "del Estudio de Edad Metabólica ya están listos. ¿Confirmamos la renovación de su siguiente "
+        "ciclo de Autoenvío? {link_renovacion}"
     ),
     "CIE_03": (
-        "¡{nombre}! ¿Cómo sigues? Muchos notan que al pausar el AminoSinergix el sueño "
-        "profundo baja en 2-3 semanas. Si quieres retomar, tengo algo para clientes que "
-        "regresan. ¿Te interesa? {link_renovacion}"
+        "Estimado(a) {nombre}, le saludamos con gusto. Sostener la sinergia de MultiSinergix® y "
+        "AminoSinergix® preserva el Ritmo Vital alcanzado. Si desea retomar su acompañamiento "
+        "activo, contamos con atención preferente para su reingreso: {link_renovacion}"
     ),
     "SYNC_RECORDATORIO": (
-        "{nombre}, recordatorio amable: sincroniza tu Sinergix Eco hoy para que tus "
-        "métricas del Sprint sigan al día. Tu ritmo, tus decisiones."
+        "{nombre}, recordatorio ejecutivo amable: le invitamos a sincronizar su banda EcoSinergix "
+        "hoy para mantener al día el acompañamiento conductual de su Sprint 28."
     ),
     "LINK_PAGO": (
-        "¡{nombre}! Aquí está tu enlace de pago personalizado: {link}. Tus datos ya "
-        "vienen listos — solo confirma y paga con tarjeta."
+        "¡Estimado(a) {nombre}! Aquí tiene su enlace de pago personalizado para su Protocolo Dual "
+        "MultiSinergix® + AminoSinergix®: {link}. Sus datos de envío están listos para su confirmación."
     ),
 }
 
@@ -59,7 +60,7 @@ TEMPLATES = {
 def enviar_plantilla(
     db: Session, lead: Lead, plantilla: str, variables: dict | None = None, dia: int = 0
 ) -> dict:
-    """Valida con SafetyEngine y envía. Devuelve el resultado y registra el evento."""
+    """Valida con SafetyEngine y envía por Chatwoot (mock/live), registrando EventoSprint."""
     texto = TEMPLATES[plantilla].format(**{**{"nombre": lead.nombre}, **(variables or {})})
     chequeo = validate(texto)
     texto_final = chequeo["texto_seguro"]
@@ -80,11 +81,11 @@ def enviar_plantilla(
             },
         )
     )
-    return {"ok": True, "safety": chequeo, "envio": resultado_envio}
+    return {"ok": True, "safety": chequeo, "envio": resultado_envio, "texto": texto_final}
 
 
 def bloquear_y_alertar(db: Session, lead: Lead, motivo: str, dia: int) -> None:
-    """Registra alerta crítica con SLA de llamada del Sherpa (p. ej. Día 7 / Día 25)."""
+    """Registra alerta crítica con SLA de llamada directa del Sherpa (Día 7 / Día 25)."""
     db.add(
         EventoSprint(
             lead_id=lead.id,

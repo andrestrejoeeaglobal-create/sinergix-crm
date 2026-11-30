@@ -46,9 +46,9 @@ class ChatwootClient:
             "plantilla": plantilla,
             "modo": "mock" if self.mock else "live",
         }
-        if self.mock:
+        if self.mock or not telefono:
             self.enviados.append(registro)
-            log.info("[MOCK Chatwoot] → %s | plantilla=%s | %.80s", telefono, plantilla, texto)
+            log.info("[MOCK Chatwoot] → %s | plantilla=%s | %.80s", telefono or "SIN_TELEFONO", plantilla, texto)
             return {"ok": True, "mock": True, **registro}
 
         resp = httpx.post(

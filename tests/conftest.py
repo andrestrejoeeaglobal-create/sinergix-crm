@@ -14,6 +14,7 @@ os.environ["CHATWOOT_URL"] = ""       # mock
 os.environ["COTIZACION_URL"] = ""     # mock
 os.environ["BIOMETRIA_URL"] = ""      # mock
 os.environ["CRON_TOKEN"] = ""
+os.environ["ALLOW_DEV_TEST_LOGIN"] = "true"
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 

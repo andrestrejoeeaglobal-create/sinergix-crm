@@ -1,6 +1,38 @@
+# Entorno y Secretos (PROHIBIDO subir credenciales a GitHub)
+.env
+.env.*
+!.env.example
+
+# Bases de Datos SQLite / WAL (PROHIBIDO subir datos locales o clínicos)
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite*
+data/*.db
+
+# Entornos virtuales, cachés y bitácoras
 .venv/
+venv/
 __pycache__/
 *.pyc
-*.db
-.env
+.pytest_cache/
 mock_outbox.log
+*.log
+
+# Carpetas y artefactos efímeros de auditoría / parches locales
+scratch/
+apply_*.py
+fix_*.py
+audit_*.py
+cdp_*.py
+_temp_*
+/*.py
+/*.js
+!sinergix_compensation.js
+!sw.js
+/*.png
+*screenshot*.png
+*test*.png
+!assets/logos/*.png
+!static/assets/logos/*.png

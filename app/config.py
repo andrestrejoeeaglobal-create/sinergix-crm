@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8000/api/auth/google/callback"
 
+    # Seguridad de login: bypass test/test estrictamente condicionado por entorno (False por defecto)
+    allow_dev_test_login: bool = False
+
     class Config:
         env_file = ".env"
         extra = "ignore"
